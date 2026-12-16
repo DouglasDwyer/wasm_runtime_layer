@@ -374,7 +374,7 @@ impl WasmMemory<Engine> for Memory {
     fn new(mut ctx: impl AsContextMut<Engine>, ty: MemoryType) -> Result<Self> {
         Ok(Self::new(wasmtime::Memory::new(
             ctx.as_context_mut().into_inner(),
-            memory_type_into(ty),
+            memory_type_into(ty)?,
         )?))
     }
 
@@ -538,7 +538,7 @@ impl WasmTable<Engine> for Table {
     fn new(mut ctx: impl AsContextMut<Engine>, ty: TableType, init: Ref<Engine>) -> Result<Self> {
         Ok(Self::new(wasmtime::Table::new(
             ctx.as_context_mut().into_inner(),
-            table_type_into(ty),
+            table_type_into(ty)?,
             ref_into(init),
         )?))
     }
@@ -734,8 +734,8 @@ fn expect_memory32(x: u64) -> Result<u32> {
 }
 
 /// Convert a [`MemoryType`] to a [`wasmtime::MemoryType`].
-fn memory_type_into(ty: MemoryType) -> wasmtime::MemoryType {
-    wasmtime::MemoryType::new(ty.initial_pages(), ty.maximum_pages())
+fn memory_type_into(ty: MemoryType) -> Result<wasmtime::MemoryType> {
+    wasmtime::MemoryType::new(ty.initial_pages(), ty.maximum_pages()).map_err(Error::from)
 }
 
 /// Convert a [`wasmtime::TableType`] to a [`TableType`].
@@ -756,8 +756,9 @@ fn expect_table32(x: u64) -> Result<u32> {
 }
 
 /// Convert a [`TableType`] to a [`wasmtime::TableType`].
-fn table_type_into(ty: TableType) -> wasmtime::TableType {
+fn table_type_into(ty: TableType) -> Result<wasmtime::TableType> {
     wasmtime::TableType::new(ref_type_into(ty.element()), ty.minimum(), ty.maximum())
+        .map_err(Error::from)
 }
 
 /// Convert a [`wasmtime::Extern`] to an [`Extern<Engine>`].
