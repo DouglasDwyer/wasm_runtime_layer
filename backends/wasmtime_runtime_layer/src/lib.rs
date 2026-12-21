@@ -129,7 +129,7 @@ macro_rules! delegate {
 }
 
 delegate! { #[derive(Clone, Default)] Engine[](wasmtime::Engine) }
-delegate! { #[derive(Clone)] ExternRef[](wasmtime::Rooted<wasmtime::ExternRef>) }
+delegate! { #[derive(Clone)] ExternRef[](wasmtime::MaybeRooted<wasmtime::ExternRef>) }
 delegate! { #[derive(Clone)] Func[](wasmtime::Func) }
 delegate! { #[derive(Clone)] Global[](wasmtime::Global) }
 delegate! { #[derive(Clone)] Memory[](wasmtime::Memory) }
@@ -156,7 +156,8 @@ impl WasmExternRef<Engine> for ExternRef {
     fn new<T: 'static + Send + Sync>(mut ctx: impl AsContextMut<Engine>, object: T) -> Self {
         Self::new(
             wasmtime::ExternRef::new(ctx.as_context_mut().into_inner(), object)
-                .expect("out of memory"),
+                .expect("out of memory")
+                .into(),
         )
     }
 
@@ -164,7 +165,9 @@ impl WasmExternRef<Engine> for ExternRef {
         &'a self,
         ctx: StoreContext<'s, S>,
     ) -> Result<&'a T> {
-        self.data(ctx.into_inner())?
+        self.as_rooted()
+            .ok_or_else(|| Error::msg("extern ref must be rooted"))?
+            .data(ctx.into_inner())?
             .ok_or_else(|| Error::msg("extern ref must not be a wrapped anyref"))?
             .downcast_ref::<T>()
             .ok_or_else(|| Error::msg("Incorrect extern ref type."))
