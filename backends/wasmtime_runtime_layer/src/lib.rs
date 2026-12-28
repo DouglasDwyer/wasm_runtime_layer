@@ -129,7 +129,7 @@ macro_rules! delegate {
 }
 
 delegate! { #[derive(Clone, Default)] Engine[](wasmtime::Engine) }
-delegate! { #[derive(Clone)] ExternRef[](wasmtime::MaybeRooted<wasmtime::ExternRef>) }
+delegate! { #[derive(Clone)] ExternRef[](wasmtime::OwnedRooted<wasmtime::ExternRef>) }
 delegate! { #[derive(Clone)] Func[](wasmtime::Func) }
 delegate! { #[derive(Clone)] Global[](wasmtime::Global) }
 delegate! { #[derive(Clone)] Memory[](wasmtime::Memory) }
@@ -157,7 +157,8 @@ impl WasmExternRef<Engine> for ExternRef {
         Self::new(
             wasmtime::ExternRef::new(ctx.as_context_mut().into_inner(), object)
                 .expect("out of memory")
-                .into(),
+                .to_owned_rooted(ctx.as_context_mut().into_inner())
+                .expect("externref has been unrooted"),
         )
     }
 
@@ -165,9 +166,7 @@ impl WasmExternRef<Engine> for ExternRef {
         &'a self,
         ctx: StoreContext<'s, S>,
     ) -> Result<&'a T> {
-        self.as_rooted()
-            .ok_or_else(|| Error::msg("extern ref must be rooted"))?
-            .data(ctx.into_inner())?
+        self.data(ctx.into_inner())?
             .ok_or_else(|| Error::msg("extern ref must not be a wrapped anyref"))?
             .downcast_ref::<T>()
             .ok_or_else(|| Error::msg("Incorrect extern ref type."))
@@ -188,28 +187,27 @@ impl WasmFunc<Engine> for Func {
             ctx.as_context_mut().into_inner(),
             ty,
             move |mut caller, args, results| {
+                let mut ctx =
+                    StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut caller));
+
                 let input = args
                     .iter()
                     .cloned()
-                    .map(value_from)
+                    .map(|x| value_from(x, ctx.as_context_mut()))
                     .collect::<Result<ArgumentVec<_>>>()
                     .map_err(wasmtime::Error::from_anyhow)?;
                 let mut output = results
                     .iter()
                     .cloned()
-                    .map(value_from)
+                    .map(|x| value_from(x, ctx.as_context_mut()))
                     .collect::<Result<ArgumentVec<_>>>()
                     .map_err(wasmtime::Error::from_anyhow)?;
 
-                func(
-                    StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut caller)),
-                    &input,
-                    &mut output,
-                )
-                .map_err(wasmtime::Error::from_anyhow)?;
+                func(ctx.as_context_mut(), &input, &mut output)
+                    .map_err(wasmtime::Error::from_anyhow)?;
 
                 for (i, result) in output.into_iter().enumerate() {
-                    results[i] = value_into(result);
+                    results[i] = value_into(result, ctx.as_context_mut());
                 }
 
                 Ok(())
@@ -228,10 +226,19 @@ impl WasmFunc<Engine> for Func {
         results: &mut [Val<Engine>],
     ) -> Result<()> {
         let mut input = ArgumentVec::with_capacity(args.len());
-        input.extend(args.iter().cloned().map(value_into));
+        input.extend(
+            args.iter()
+                .cloned()
+                .map(|x| value_into(x, ctx.as_context_mut())),
+        );
 
         let mut output = ArgumentVec::with_capacity(results.len());
-        output.extend(results.iter().cloned().map(value_into));
+        output.extend(
+            results
+                .iter()
+                .cloned()
+                .map(|x| value_into(x, ctx.as_context_mut())),
+        );
 
         self.as_ref().call(
             ctx.as_context_mut().into_inner(),
@@ -240,7 +247,7 @@ impl WasmFunc<Engine> for Func {
         )?;
 
         for (i, result) in output.into_iter().enumerate() {
-            results[i] = value_from(result)?;
+            results[i] = value_from(result, ctx.as_context_mut())?;
         }
 
         Ok(())
@@ -250,7 +257,7 @@ impl WasmFunc<Engine> for Func {
 impl WasmGlobal<Engine> for Global {
     fn new(mut ctx: impl AsContextMut<Engine>, value: Val<Engine>, mutable: bool) -> Self {
         let ty = value_type_into(value.ty());
-        let value = value_into(value);
+        let value = value_into(value, ctx.as_context_mut());
         Self::new(
             wasmtime::Global::new(
                 ctx.as_context_mut().into_inner(),
@@ -273,13 +280,15 @@ impl WasmGlobal<Engine> for Global {
     }
 
     fn set(&self, mut ctx: impl AsContextMut<Engine>, new_value: Val<Engine>) -> Result<()> {
+        let new_value = value_into(new_value, ctx.as_context_mut());
         Ok(self
             .as_ref()
-            .set(ctx.as_context_mut().into_inner(), value_into(new_value))?)
+            .set(ctx.as_context_mut().into_inner(), new_value)?)
     }
 
     fn get(&self, mut ctx: impl AsContextMut<Engine>) -> Val<Engine> {
-        value_from(self.as_ref().get(ctx.as_context_mut().into_inner())).unwrap()
+        let value = self.as_ref().get(ctx.as_context_mut().into_inner());
+        value_from(value, ctx).unwrap()
     }
 }
 
@@ -539,10 +548,11 @@ impl<'a, T: 'static> WasmStoreContextMut<'a, T, Engine> for StoreContextMut<'a, 
 
 impl WasmTable<Engine> for Table {
     fn new(mut ctx: impl AsContextMut<Engine>, ty: TableType, init: Ref<Engine>) -> Result<Self> {
+        let init = ref_into(init, ctx.as_context_mut());
         Ok(Self::new(wasmtime::Table::new(
             ctx.as_context_mut().into_inner(),
             table_type_into(ty)?,
-            ref_into(init),
+            init,
         )?))
     }
 
@@ -560,12 +570,9 @@ impl WasmTable<Engine> for Table {
         delta: u32,
         init: Ref<Engine>,
     ) -> Result<u32> {
+        let init = ref_into(init, ctx.as_context_mut());
         self.as_ref()
-            .grow(
-                ctx.as_context_mut().into_inner(),
-                u64::from(delta),
-                ref_into(init),
-            )
+            .grow(ctx.as_context_mut().into_inner(), u64::from(delta), init)
             .map_err(Error::from)
             .and_then(expect_table32)
     }
@@ -573,22 +580,21 @@ impl WasmTable<Engine> for Table {
     fn get(&self, mut ctx: impl AsContextMut<Engine>, index: u32) -> Option<Ref<Engine>> {
         self.as_ref()
             .get(ctx.as_context_mut().into_inner(), u64::from(index))
-            .map(ref_from)
+            .map(|elem| ref_from(elem, ctx))
             .transpose()
             .unwrap()
     }
 
     fn set(&self, mut ctx: impl AsContextMut<Engine>, index: u32, elem: Ref<Engine>) -> Result<()> {
-        Ok(self.as_ref().set(
-            ctx.as_context_mut().into_inner(),
-            u64::from(index),
-            ref_into(elem),
-        )?)
+        let elem = ref_into(elem, ctx.as_context_mut());
+        Ok(self
+            .as_ref()
+            .set(ctx.as_context_mut().into_inner(), u64::from(index), elem)?)
     }
 }
 
 /// Convert a [`wasmtime::Val`] to a [`Val<Engine>`].
-fn value_from(value: wasmtime::Val) -> Result<Val<Engine>> {
+fn value_from(value: wasmtime::Val, mut ctx: impl AsContextMut<Engine>) -> Result<Val<Engine>> {
     match value {
         wasmtime::Val::I32(x) => Ok(Val::I32(x)),
         wasmtime::Val::I64(x) => Ok(Val::I64(x)),
@@ -596,7 +602,10 @@ fn value_from(value: wasmtime::Val) -> Result<Val<Engine>> {
         wasmtime::Val::F64(x) => Ok(Val::F64(f64::from_bits(x))),
         wasmtime::Val::V128(x) => Ok(Val::V128(x.as_u128())),
         wasmtime::Val::FuncRef(x) => Ok(Val::FuncRef(x.map(Func::new))),
-        wasmtime::Val::ExternRef(x) => Ok(Val::ExternRef(x.map(ExternRef::new))),
+        wasmtime::Val::ExternRef(None) => Ok(Val::ExternRef(None)),
+        wasmtime::Val::ExternRef(Some(x)) => Ok(Val::ExternRef(Some(ExternRef::from(
+            x.to_owned_rooted(ctx.as_context_mut().into_inner())?,
+        )))),
         wasmtime::Val::AnyRef(_) => {
             bail!("anyref is not supported in the wasm_runtime_layer")
         }
@@ -610,7 +619,7 @@ fn value_from(value: wasmtime::Val) -> Result<Val<Engine>> {
 }
 
 /// Convert a [`Val<Engine>`] to a [`wasmtime::Val`].
-fn value_into(value: Val<Engine>) -> wasmtime::Val {
+fn value_into(value: Val<Engine>, mut ctx: impl AsContextMut<Engine>) -> wasmtime::Val {
     match value {
         Val::I32(x) => wasmtime::Val::I32(x),
         Val::I64(x) => wasmtime::Val::I64(x),
@@ -618,7 +627,9 @@ fn value_into(value: Val<Engine>) -> wasmtime::Val {
         Val::F64(x) => wasmtime::Val::F64(x.to_bits()),
         Val::V128(x) => wasmtime::Val::V128(x.into()),
         Val::FuncRef(x) => wasmtime::Val::FuncRef(x.map(Func::into_inner)),
-        Val::ExternRef(x) => wasmtime::Val::ExternRef(x.map(ExternRef::into_inner)),
+        Val::ExternRef(x) => wasmtime::Val::ExternRef(
+            x.map(|x| x.to_rooted(ctx.as_context_mut().into_inner()).into()),
+        ),
     }
 }
 
@@ -648,18 +659,25 @@ fn value_type_into(ty: ValType) -> wasmtime::ValType {
 }
 
 /// Convert a [`Ref<Engine>`] to a [`wasmtime::Ref`].
-fn ref_into(r#ref: Ref<Engine>) -> wasmtime::Ref {
+fn ref_into(r#ref: Ref<Engine>, mut ctx: impl AsContextMut<Engine>) -> wasmtime::Ref {
     match r#ref {
         Ref::FuncRef(x) => wasmtime::Ref::Func(x.map(Func::into_inner)),
-        Ref::ExternRef(x) => wasmtime::Ref::Extern(x.map(ExternRef::into_inner)),
+        Ref::ExternRef(x) => wasmtime::Ref::Extern(x.map(|x| {
+            x.into_inner()
+                .to_rooted(ctx.as_context_mut().into_inner())
+                .into()
+        })),
     }
 }
 
 /// Convert a [`wasmtime::Ref`] to a [`Ref<Engine>`].
-fn ref_from(r#ref: wasmtime::Ref) -> Result<Ref<Engine>> {
+fn ref_from(r#ref: wasmtime::Ref, mut ctx: impl AsContextMut<Engine>) -> Result<Ref<Engine>> {
     match r#ref {
         wasmtime::Ref::Func(x) => Ok(Ref::FuncRef(x.map(Func::from))),
-        wasmtime::Ref::Extern(x) => Ok(Ref::ExternRef(x.map(ExternRef::from))),
+        wasmtime::Ref::Extern(None) => Ok(Ref::ExternRef(None)),
+        wasmtime::Ref::Extern(Some(x)) => Ok(Ref::ExternRef(Some(ExternRef::from(
+            x.to_owned_rooted(ctx.as_context_mut().into_inner())?,
+        )))),
         wasmtime::Ref::Any(_) => {
             bail!("anyref is not supported in the wasm_runtime_layer")
         }
