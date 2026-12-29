@@ -154,10 +154,11 @@ impl WasmEngine for Engine {
 
 impl WasmExternRef<Engine> for ExternRef {
     fn new<T: 'static + Send + Sync>(mut ctx: impl AsContextMut<Engine>, object: T) -> Self {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let rooted = wasmtime::ExternRef::new(&mut scope, object).expect("out of memory");
         Self::new(
-            wasmtime::ExternRef::new(ctx.as_context_mut().into_inner(), object)
-                .expect("out of memory")
-                .to_owned_rooted(ctx.as_context_mut().into_inner())
+            rooted
+                .to_owned_rooted(&mut scope)
                 .expect("externref has been unrooted"),
         )
     }
@@ -225,11 +226,14 @@ impl WasmFunc<Engine> for Func {
         args: &[Val<Engine>],
         results: &mut [Val<Engine>],
     ) -> Result<()> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut store = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
+
         let mut input = ArgumentVec::with_capacity(args.len());
         input.extend(
             args.iter()
                 .cloned()
-                .map(|x| value_into(x, ctx.as_context_mut())),
+                .map(|x| value_into(x, store.as_context_mut())),
         );
 
         let mut output = ArgumentVec::with_capacity(results.len());
@@ -237,17 +241,19 @@ impl WasmFunc<Engine> for Func {
             results
                 .iter()
                 .cloned()
-                .map(|x| value_into(x, ctx.as_context_mut())),
+                .map(|x| value_into(x, store.as_context_mut())),
         );
 
         self.as_ref().call(
-            ctx.as_context_mut().into_inner(),
+            store.as_context_mut().into_inner(),
             &input[..],
             &mut output[..],
         )?;
 
+        wasmtime::Val::ensure_all_rooted(store.as_context_mut().into_inner(), &mut output)?;
+
         for (i, result) in output.into_iter().enumerate() {
-            results[i] = value_from(result, ctx.as_context_mut())?;
+            results[i] = value_from(result, store.as_context_mut())?;
         }
 
         Ok(())
@@ -256,6 +262,8 @@ impl WasmFunc<Engine> for Func {
 
 impl WasmGlobal<Engine> for Global {
     fn new(mut ctx: impl AsContextMut<Engine>, value: Val<Engine>, mutable: bool) -> Self {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let ty = value_type_into(value.ty());
         let value = value_into(value, ctx.as_context_mut());
         Self::new(
@@ -280,6 +288,8 @@ impl WasmGlobal<Engine> for Global {
     }
 
     fn set(&self, mut ctx: impl AsContextMut<Engine>, new_value: Val<Engine>) -> Result<()> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let new_value = value_into(new_value, ctx.as_context_mut());
         Ok(self
             .as_ref()
@@ -287,8 +297,10 @@ impl WasmGlobal<Engine> for Global {
     }
 
     fn get(&self, mut ctx: impl AsContextMut<Engine>) -> Val<Engine> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let value = self.as_ref().get(ctx.as_context_mut().into_inner());
-        value_from(value, ctx).unwrap()
+        value_from(value, ctx.as_context_mut()).unwrap()
     }
 }
 
@@ -548,6 +560,8 @@ impl<'a, T: 'static> WasmStoreContextMut<'a, T, Engine> for StoreContextMut<'a, 
 
 impl WasmTable<Engine> for Table {
     fn new(mut ctx: impl AsContextMut<Engine>, ty: TableType, init: Ref<Engine>) -> Result<Self> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let init = ref_into(init, ctx.as_context_mut());
         Ok(Self::new(wasmtime::Table::new(
             ctx.as_context_mut().into_inner(),
@@ -570,6 +584,8 @@ impl WasmTable<Engine> for Table {
         delta: u32,
         init: Ref<Engine>,
     ) -> Result<u32> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let init = ref_into(init, ctx.as_context_mut());
         self.as_ref()
             .grow(ctx.as_context_mut().into_inner(), u64::from(delta), init)
@@ -578,14 +594,18 @@ impl WasmTable<Engine> for Table {
     }
 
     fn get(&self, mut ctx: impl AsContextMut<Engine>, index: u32) -> Option<Ref<Engine>> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         self.as_ref()
             .get(ctx.as_context_mut().into_inner(), u64::from(index))
-            .map(|elem| ref_from(elem, ctx))
+            .map(|elem| ref_from(elem, ctx.as_context_mut()))
             .transpose()
             .unwrap()
     }
 
     fn set(&self, mut ctx: impl AsContextMut<Engine>, index: u32, elem: Ref<Engine>) -> Result<()> {
+        let mut scope = wasmtime::RootScope::new(ctx.as_context_mut().into_inner());
+        let mut ctx = StoreContextMut::new(wasmtime::AsContextMut::as_context_mut(&mut scope));
         let elem = ref_into(elem, ctx.as_context_mut());
         Ok(self
             .as_ref()

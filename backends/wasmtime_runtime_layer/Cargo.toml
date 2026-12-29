@@ -15,7 +15,7 @@ fxhash = { workspace = true }
 ref-cast = { workspace = true }
 smallvec = { workspace = true }
 wasm_runtime_layer = { workspace = true }
-wasmtime = { version = "52.0", default-features = false, features = [ "anyhow", "runtime", "gc" ] }
+wasmtime = { version = "52.0", default-features = false, features = [ "anyhow", "runtime", "gc", "gc-drc" ] }
 
 [features]
 default = [ "cranelift", "std" ]
