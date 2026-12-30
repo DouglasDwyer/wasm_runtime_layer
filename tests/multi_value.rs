@@ -1,3 +1,7 @@
+//! Tests functions with multiple results on every backend.
+
+mod common;
+
 use std::collections::BTreeMap;
 
 use wasm_runtime_layer::{
@@ -5,39 +9,19 @@ use wasm_runtime_layer::{
     ValType,
 };
 
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn test_wasmtime() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmtime_runtime_layer::Engine::default());
-    multi_value(&engine)
+declare_tests! {
+    backends: [
+        wasmtime_runtime_layer,
+        wasmer_runtime_layer,
+        wasmi_runtime_layer,
+        js_wasm_runtime_layer,
+    ],
+    functions: [
+        multi_value,
+    ],
 }
 
-#[test]
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn test_wasmi() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmi_runtime_layer::Engine::default());
-    multi_value(&engine)
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-#[cfg(target_arch = "wasm32")]
-fn test_js_wasm() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(js_wasm_runtime_layer::Engine::default());
-    multi_value(&engine)
-}
-
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn test_wasmer() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmer_runtime_layer::Engine::default());
-    multi_value(&engine)
-}
-
-#[allow(unused)]
+/// Calls a wasm function that returns two values, using two more from the host.
 fn multi_value(engine: &Engine<impl WasmEngine>) {
     let mut store = Store::new(engine, ());
 

@@ -1,38 +1,22 @@
+//! Tests calling an exported function on every backend.
+
+mod common;
+
 use wasm_runtime_layer::{backend::WasmEngine, Engine, Imports, Instance, Module, Store, Val};
 
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn test_wasmtime() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmtime_runtime_layer::Engine::default());
-    add_one(&engine)
+declare_tests! {
+    backends: [
+        wasmtime_runtime_layer,
+        wasmer_runtime_layer,
+        wasmi_runtime_layer,
+        js_wasm_runtime_layer,
+    ],
+    functions: [
+        add_one,
+    ],
 }
 
-#[test]
-#[wasm_bindgen_test::wasm_bindgen_test]
-fn test_wasmi() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmi_runtime_layer::Engine::default());
-    add_one(&engine)
-}
-
-#[wasm_bindgen_test::wasm_bindgen_test]
-#[cfg(target_arch = "wasm32")]
-fn test_js_wasm() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(js_wasm_runtime_layer::Engine::default());
-    add_one(&engine)
-}
-
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn test_wasmer() {
-    // 1. Instantiate a runtime
-    let engine = Engine::new(wasmer_runtime_layer::Engine::default());
-    add_one(&engine)
-}
-
-#[allow(unused)]
+/// Calls a wasm function that adds one to its argument.
 fn add_one(engine: &Engine<impl WasmEngine>) {
     let mut store = Store::new(engine, ());
 
