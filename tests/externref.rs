@@ -1,4 +1,4 @@
-//! tests [`ExternRef`] behavior across backends. [`ExternRef`] should behave as a cloneable handle that releases its resources on drop (or not at all).
+//! Tests [`ExternRef`] behavior across backends. [`ExternRef`] should behave as a cloneable handle that releases its resources on drop (or not at all).
 
 mod common;
 
